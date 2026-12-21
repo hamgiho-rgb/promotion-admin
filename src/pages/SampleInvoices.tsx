@@ -192,7 +192,7 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
         supplier_business_number: '216-21-18212',
         supplier_name: '써치(SEARCH)',
         supplier_ceo: '함기호',
-        supplier_address: '서울시 동대문구 청계천로 1길 10, 2층',
+        supplier_address: '서울시 동대문구 안암로 16길 4, 2층',
         bank_info: '함기호(써치) 국민은행 038737-04-002188',
         vat_mode: 'exclusive',
       })
