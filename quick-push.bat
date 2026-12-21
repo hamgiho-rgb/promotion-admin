@@ -9,7 +9,7 @@ echo  ========================================
 echo.
 
 git add -A
-git commit -m "feat: sample invoice billing page + receipt print layout"
+git commit -m "feat: sample invoice billing page + VAT mode option (exclusive/none)"
 if errorlevel 1 (
   echo.
   echo  Nothing new to commit, or commit failed.

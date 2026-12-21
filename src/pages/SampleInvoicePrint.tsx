@@ -48,7 +48,8 @@ export default function SampleInvoicePrint() {
   if (!invoice) return <div className="p-10 text-center text-rose-600">샘플비 청구서를 찾을 수 없습니다.</div>
 
   const subtotal = items.reduce((s, i) => s + Number(i.amount || 0), 0)
-  const vat = Math.round(subtotal * 0.1)
+  const vatMode = (invoice.vat_mode as 'exclusive' | 'none') || 'exclusive'
+  const vat = vatMode === 'none' ? 0 : Math.round(subtotal * 0.1)
   const total = subtotal + vat
 
   // 받는쪽 표시: 회사명(브랜드명) — 회사명 있으면 그걸 앞에, 없으면 그냥 이름
@@ -185,7 +186,9 @@ export default function SampleInvoicePrint() {
                 <td className="border border-zinc-800 w-28 text-right py-1.5 pr-3 tabular-nums">{subtotal.toLocaleString()}</td>
               </tr>
               <tr>
-                <td className="border border-zinc-800 text-center py-1.5 font-medium">세액</td>
+                <td className="border border-zinc-800 text-center py-1.5 font-medium">
+                  세액 {vatMode === 'none' ? '(면세)' : ''}
+                </td>
                 <td className="border border-zinc-800 text-right py-1.5 pr-3 tabular-nums">{vat.toLocaleString()}</td>
               </tr>
               <tr>

@@ -241,6 +241,7 @@ export interface SampleInvoice {
   supplier_address: string | null
   bank_info: string | null
   notes: string | null
+  vat_mode: 'exclusive' | 'none'   // 'exclusive' = 부가세 별도 10% / 'none' = 부가세 없음
   created_at: string
   updated_at: string
   deleted_at?: string | null

@@ -16,10 +16,14 @@ create table if not exists sample_invoices (
   supplier_address          text,
   bank_info                 text,
   notes                     text,
+  vat_mode                  text default 'exclusive',  -- 'exclusive' = 부가세 별도 10% / 'none' = 부가세 없음
   created_at                timestamptz default now(),
   updated_at                timestamptz default now(),
   deleted_at                timestamptz
 );
+
+-- 이미 테이블이 있던 경우에도 컬럼 추가 (멱등)
+alter table sample_invoices add column if not exists vat_mode text default 'exclusive';
 
 create index if not exists idx_sample_invoices_vendor on sample_invoices(vendor_id) where deleted_at is null;
 create index if not exists idx_sample_invoices_date   on sample_invoices(issue_date desc) where deleted_at is null;

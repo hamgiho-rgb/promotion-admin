@@ -194,6 +194,7 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
         supplier_ceo: '함기호',
         supplier_address: '서울시 동대문구 청계천로 1길 10, 2층',
         bank_info: '함기호(써치) 국민은행 038737-04-002188',
+        vat_mode: 'exclusive',
       })
       setLines([])
       setOriginalIds(new Set())
@@ -251,7 +252,8 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
   }
 
   const subtotal = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unit_price) || 0), 0)
-  const vat = Math.round(subtotal * 0.1)
+  const vatMode = (form.vat_mode as 'exclusive' | 'none') || 'exclusive'
+  const vat = vatMode === 'none' ? 0 : Math.round(subtotal * 0.1)
   const total = subtotal + vat
 
   async function handleSave() {
@@ -268,6 +270,7 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
         supplier_address: form.supplier_address || null,
         bank_info: form.bank_info || null,
         notes: form.notes || null,
+        vat_mode: form.vat_mode || 'exclusive',
       }
 
       let invoiceId: string
@@ -351,7 +354,7 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
       {error && <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12px]">{error}</div>}
 
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <div>
             <Label required>받는 거래처</Label>
             <Select value={form.vendor_id || ''} onChange={e => update('vendor_id', e.target.value)}>
@@ -365,6 +368,13 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
           <div>
             <Label required>작성일</Label>
             <Input type="date" value={form.issue_date || ''} onChange={e => update('issue_date', e.target.value)} />
+          </div>
+          <div>
+            <Label>부가세</Label>
+            <Select value={form.vat_mode || 'exclusive'} onChange={e => update('vat_mode', e.target.value)}>
+              <option value="exclusive">부가세 별도 10%</option>
+              <option value="none">부가세 없음</option>
+            </Select>
           </div>
         </div>
 
@@ -450,8 +460,10 @@ function SampleInvoiceDrawer({ open, onClose, editing, vendors, onSaved }: {
             <p className="text-[11px] text-zinc-500 uppercase font-semibold">공급가액</p>
             <p className="text-[16px] font-bold tabular-nums mt-1">₩{subtotal.toLocaleString()}</p>
           </div>
-          <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-3">
-            <p className="text-[11px] text-zinc-500 uppercase font-semibold">부가세 (10%)</p>
+          <div className={`border rounded-lg p-3 ${vatMode === 'none' ? 'bg-zinc-100 border-zinc-200 opacity-60' : 'bg-zinc-50 border-zinc-200'}`}>
+            <p className="text-[11px] text-zinc-500 uppercase font-semibold">
+              부가세 {vatMode === 'none' ? '(없음)' : '(10%)'}
+            </p>
             <p className="text-[16px] font-bold tabular-nums mt-1">₩{vat.toLocaleString()}</p>
           </div>
           <div className="bg-zinc-900 text-white rounded-lg p-3">
