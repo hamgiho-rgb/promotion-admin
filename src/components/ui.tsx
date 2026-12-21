@@ -58,8 +58,9 @@ interface InlineInputProps {
   type?: 'text' | 'number'
   step?: string
   className?: string
+  placeholder?: string
 }
-export function InlineInput({ value, onCommit, type = 'text', step, className = '' }: InlineInputProps) {
+export function InlineInput({ value, onCommit, type = 'text', step, className = '', placeholder }: InlineInputProps) {
   const [local, setLocal] = useState(String(value ?? ''))
   const composingRef = useRef(false)
 
@@ -72,21 +73,29 @@ export function InlineInput({ value, onCommit, type = 'text', step, className = 
     if (String(value ?? '') !== local) onCommit(local)
   }
 
+  const dirty = String(value ?? '') !== local
+
   return (
     <input
       type={type}
       step={step}
       value={local}
+      placeholder={placeholder}
       onChange={e => setLocal(e.target.value)}
       onCompositionStart={() => { composingRef.current = true }}
       onCompositionEnd={() => { composingRef.current = false }}
+      onFocus={e => {
+        // 클릭 시 전체 선택 — 숫자 0이나 기존 값 위에 바로 새 값 타이핑 가능
+        e.currentTarget.select()
+      }}
       onBlur={commit}
       onKeyDown={e => {
         if (e.key === 'Enter' && !composingRef.current) {
           e.currentTarget.blur()
         }
       }}
-      className={`w-full px-3 py-2.5 sm:py-2 text-[16px] sm:text-[13px] bg-white border border-zinc-200 rounded-lg outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-colors placeholder:text-zinc-400 ${className}`}
+      title={dirty ? '⏳ 수정 중 — Enter 또는 다른 칸 클릭 시 저장' : ''}
+      className={`w-full px-3 py-2.5 sm:py-2 text-[16px] sm:text-[13px] bg-white border ${dirty ? 'border-amber-400 bg-amber-50' : 'border-zinc-200'} rounded-lg outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-colors placeholder:text-zinc-400 ${className}`}
     />
   )
 }
@@ -203,12 +212,52 @@ export function Checkbox({ checked, indeterminate = false, onChange, ariaLabel, 
   )
 }
 
+/* ───── 가로 스크롤 테이블 래퍼 — 모바일서 "← 스와이프 →" 힌트 + 좌/우 그라디언트 ───── */
+export function ScrollTable({ children, className = '' }: { children: ReactNode; className?: string }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [canScrollLeft, setCanScrollLeft] = useState(false)
+  const [canScrollRight, setCanScrollRight] = useState(false)
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const update = () => {
+      setCanScrollLeft(el.scrollLeft > 2)
+      setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => { el.removeEventListener('scroll', update); ro.disconnect() }
+  }, [children])
+  return (
+    <div className={`relative ${className}`}>
+      <div ref={scrollRef} className="overflow-x-auto overscroll-x-contain">
+        {children}
+      </div>
+      {canScrollLeft && (
+        <div className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-white to-transparent sm:hidden" />
+      )}
+      {canScrollRight && (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-white to-transparent sm:hidden" />
+          <div className="pointer-events-none absolute bottom-1 right-2 px-1.5 py-0.5 rounded-full bg-zinc-900/70 text-white text-[10px] font-medium sm:hidden">
+            ← 스와이프
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 /* ───── 다중선택 액션바 (상단 sticky) ───── */
-export function BulkBar({ count, onClear, onDelete, label = '항목' }: {
+export function BulkBar({ count, onClear, onDelete, label = '항목', extraActions }: {
   count: number
   onClear: () => void
   onDelete: () => void
   label?: string
+  /** 삭제 버튼 왼쪽에 추가 액션 (예: 통합 발행) */
+  extraActions?: React.ReactNode
 }) {
   if (count === 0) return null
   return (
@@ -223,6 +272,7 @@ export function BulkBar({ count, onClear, onDelete, label = '항목' }: {
         선택 해제
       </button>
       <div className="ml-auto flex items-center gap-2">
+        {extraActions}
         <button
           onClick={onDelete}
           className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium bg-rose-600 hover:bg-rose-700 rounded-md transition-colors"

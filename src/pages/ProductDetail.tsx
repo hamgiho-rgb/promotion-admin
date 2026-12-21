@@ -103,6 +103,7 @@ export default function ProductDetail() {
   const productionCost = costItems.reduce((s, c) => s + Number(c.subtotal || 0), 0)
   const margin = Number(product.selling_price || 0) - productionCost
   const marginRate = product.selling_price > 0 ? (margin / product.selling_price) * 100 : 0
+  const markup = productionCost > 0 ? (margin / productionCost) * 100 : 0   // 원가 대비 마크업 %
 
   // 공급처별로 재료 묶기
   const supplierGroups = costItems.reduce<Record<string, { supplier: Vendor | undefined; items: CostItemWithSupplier[] }>>((acc, c) => {
@@ -152,7 +153,7 @@ export default function ProductDetail() {
         description={`품번 ${product.code}${product.color ? ` · ${product.color}` : ''} · 거래처: ${customer?.name || '—'}`}
         action={
           <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => navigate('/cost')}>원가 편집</Button>
+            <Button variant="secondary" onClick={() => navigate(`/cost?product=${id}`)}>원가 편집</Button>
             <Button variant="secondary" onClick={() => copyToClipboard(buildReorderSMS())}>📋 리오더 메시지 복사</Button>
             <Button onClick={() => navigate('/products')}>← 목록</Button>
           </div>
@@ -166,7 +167,7 @@ export default function ProductDetail() {
         <StatCard
           label="마진"
           value={`₩${Math.round(margin).toLocaleString()}`}
-          hint={costItems.length > 0 ? `${marginRate.toFixed(1)}%` : '원가 미입력'}
+          hint={costItems.length > 0 ? `마진율 ${marginRate.toFixed(1)}% · 마크업 ${markup.toFixed(0)}%` : '원가 미입력'}
           highlight={margin > 0 ? 'green' : margin < 0 ? 'rose' : 'zinc'}
         />
         <StatCard label="누적 입고" value={`${totalIncoming.toLocaleString()}장`} hint={`${incomingHistory.length}건`} />
@@ -185,7 +186,7 @@ export default function ProductDetail() {
           </div>
 
           {Object.keys(supplierGroups).length === 0 ? (
-            <Empty icon="📋" title="원가가 입력되지 않았어요" description="원가계산서에서 재료를 등록하면 여기에 표시돼요." action={<Button size="sm" onClick={() => navigate('/cost')}>원가 입력하기</Button>} />
+            <Empty icon="📋" title="원가가 입력되지 않았어요" description="원가계산서에서 재료를 등록하면 여기에 표시돼요." action={<Button size="sm" onClick={() => navigate(`/cost?product=${id}`)}>원가 입력하기</Button>} />
           ) : (
             <div className="p-3 space-y-2">
               {Object.values(supplierGroups).map((g, idx) => (

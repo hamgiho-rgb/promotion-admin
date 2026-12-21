@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import type { Vendor, Product, Quotation, QuotationItem, QuotationStatus } from '@/lib/types'
 import { Button, Input, Select, Label, PageHeader, Drawer, Empty, Badge, Textarea, Checkbox, BulkBar } from '@/components/ui'
 import { exportSheet, rowsToSheet } from '@/lib/exportXlsx'
 import { useBulkSelect } from '@/hooks/useBulkSelect'
+import { softDelete, softDeleteMany } from '@/lib/trash'
+import { todayKR } from '@/lib/datetime'
+import { logAction } from '@/lib/activityLog'
 
 const STATUS_LABEL: Record<QuotationStatus, string> = {
  draft: '작성중',
@@ -25,21 +28,93 @@ export default function QuotationsPage() {
  const navigate = useNavigate()
  const [vendors, setVendors] = useState<Vendor[]>([])
  const [list, setList] = useState<Quotation[]>([])
+ const [issuedMap, setIssuedMap] = useState<Map<string, string>>(new Map()) // quotation_id -> invoice_id (이미 발행된 견적서)
  const [loading, setLoading] = useState(true)
  const [drawerOpen, setDrawerOpen] = useState(false)
  const [editing, setEditing] = useState<Quotation | null>(null)
+ const [searchParams] = useSearchParams()
  const [statusFilter, setStatusFilter] = useState<string>('all')
+ const thisYearMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
+ const urlMonth = searchParams.get('month')
+ const [monthFilter, setMonthFilter] = useState<string>(urlMonth || thisYearMonth)
+ const [search, setSearch] = useState('')
  const bulk = useBulkSelect()
 
  async function load() {
  setLoading(true)
- const [{ data: vData }, { data: qData }] = await Promise.all([
+ const [{ data: vData }, { data: qData }, { data: invs }] = await Promise.all([
  supabase.from('vendors').select('*').eq('vendor_type', 'customer').order('name'),
- supabase.from('quotations').select('*').order('issue_date', { ascending: false }),
+ supabase.from('quotations').select('*').is('deleted_at', null).order('issue_date', { ascending: false }),
+ supabase.from('invoices').select('id, quotation_id').not('quotation_id', 'is', null),
  ])
  setVendors(vData ?? [])
  setList(qData ?? [])
+ const m = new Map<string, string>()
+ ;(invs ?? []).forEach((iv: any) => { if (iv.quotation_id) m.set(iv.quotation_id, iv.id) })
+ setIssuedMap(m)
  setLoading(false)
+ }
+
+ /* 견적서 → 계산서 발행: 거래처/단가/공급자정보만 복사한 빈 계산서 생성.
+    수량은 실제 입고와 다를 수 있으므로 비워두고, 사용자가 [입고에서 가져오기] 또는 직접 입력. */
+ async function convertToInvoice(q: Quotation) {
+   if (issuedMap.has(q.id)) {
+     if (!confirm('이 견적서로 이미 발행된 계산서가 있어요. 새로 또 발행할까요?')) return
+   }
+   // 견적 라인을 가져와서 단가만 살리고 수량은 빈 계산서 생성
+   const { data: qItems } = await supabase.from('quotation_items').select('*').eq('quotation_id', q.id).order('sort_order')
+
+   const headerPayload = {
+     vendor_id: q.vendor_id,
+     issue_date: todayKR(),
+     supplier_business_number: q.supplier_business_number || '',
+     supplier_name: q.supplier_name || '',
+     supplier_ceo: q.supplier_ceo || '',
+     supplier_address: q.supplier_address || '',
+     bank_info: q.bank_info || '',
+     subtotal: 0, vat: 0, total: 0, // 라인 추가 후 다시 계산
+     quotation_id: q.id,
+     deposit_amount: q.deposit_received ? Number(q.deposit_amount || 0) : 0,
+     notes: `견적서 ${q.issue_date}에서 발행. 실제 수량을 입고내역서에서 가져오거나 직접 입력하세요.`,
+   }
+   const { data: created, error } = await supabase.from('invoices').insert(headerPayload).select().single()
+   if (error) { alert('계산서 생성 실패: ' + error.message); return }
+
+   // 견적 품목을 계산서 라인으로 복사 (수량은 그대로 — 사용자가 실수량으로 수정)
+   if (qItems && qItems.length > 0) {
+     const itemPayload = qItems.map((qi: any, idx: number) => ({
+       invoice_id: created.id,
+       product_id: qi.product_id || null,
+       product_name: qi.product_name || null,
+       color: qi.color || null,
+       quantity: Number(qi.quantity || 0),
+       unit_price: Number(qi.unit_price || 0),
+       sort_order: idx,
+     }))
+     await supabase.from('invoice_items').insert(itemPayload)
+     // 합계 재계산해서 invoice 업데이트
+     const subtotal = itemPayload.reduce((s, x) => s + x.quantity * x.unit_price, 0)
+     const vat = Math.round(subtotal * 0.1)
+     await supabase.from('invoices').update({ subtotal, vat, total: subtotal + vat }).eq('id', created.id)
+   }
+
+   // 견적서 상태도 'converted'로
+   await supabase.from('quotations').update({ status: 'converted' }).eq('id', q.id)
+
+   logAction({
+     action: 'convert',
+     entity_type: 'invoice',
+     entity_id: created.id,
+     entity_label: `${vendorName(q.vendor_id)} ${q.issue_date}`,
+     summary: `견적서 → 계산서 발행 (₩${q.total ? Number(q.total).toLocaleString() : 0})`,
+     details: { from_quotation_id: q.id, to_invoice_id: created.id },
+   })
+
+   if (confirm('계산서가 발행됐어요! 바로 계산서 편집 화면으로 이동할까요?\n(수량을 실제 출고량으로 수정하세요)')) {
+     navigate(`/invoices?edit=${created.id}`)
+   } else {
+     load()
+   }
  }
 
  useEffect(() => { load() }, [])
@@ -49,8 +124,8 @@ export default function QuotationsPage() {
  }
 
  async function handleDelete(q: Quotation) {
- if (!confirm('이 견적서를 삭제할까요?')) return
- const { error } = await supabase.from('quotations').delete().eq('id', q.id)
+ if (!confirm('이 견적서를 휴지통으로 옮길까요?\n30일 안에 복구 가능.')) return
+ const { error } = await softDelete('quotations', q.id)
  if (error) return alert(error.message)
  load()
  }
@@ -58,8 +133,8 @@ export default function QuotationsPage() {
  async function handleBulkDelete() {
    const ids = Array.from(bulk.selected)
    if (ids.length === 0) return
-   if (!confirm(`선택한 ${ids.length}건의 견적서를 삭제할까요?\n(라인 항목까지 함께 삭제됩니다. 되돌릴 수 없어요.)`)) return
-   const { error } = await supabase.from('quotations').delete().in('id', ids)
+   if (!confirm(`선택한 ${ids.length}건의 견적서를 휴지통으로 옮길까요?\n30일 안에 복구 가능.`)) return
+   const { error } = await softDeleteMany('quotations', ids)
    if (error) return alert(error.message)
    bulk.clear()
    load()
@@ -70,7 +145,18 @@ export default function QuotationsPage() {
  load()
  }
 
- const filtered = list.filter(q => statusFilter === 'all' || q.status === statusFilter)
+ const allMonths = Array.from(new Set(list.map(q => q.issue_date?.slice(0, 7)).filter(Boolean))).sort((a, b) => (b! > a! ? 1 : -1)) as string[]
+ const filtered = list.filter(q => {
+   if (statusFilter !== 'all' && q.status !== statusFilter) return false
+   if (monthFilter !== 'all' && !q.issue_date?.startsWith(monthFilter)) return false
+   if (search.trim()) {
+     const s = search.trim().toLowerCase()
+     const vName = vendorName(q.vendor_id).toLowerCase()
+     const notes = (q.notes || '').toLowerCase()
+     if (!vName.includes(s) && !notes.includes(s) && !q.issue_date?.includes(s)) return false
+   }
+   return true
+ })
 
  // 통계
  const totalAmount = filtered.reduce((s, q) => s + Number(q.total || 0), 0)
@@ -105,10 +191,32 @@ export default function QuotationsPage() {
  <BulkBar count={bulk.count} onClear={bulk.clear} onDelete={handleBulkDelete} label="견적서" />
 
  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
- <StatCard label="총 견적 금액" value={`₩${totalAmount.toLocaleString()}`} hint={`${filtered.length}건`} onClick={() => setStatusFilter('all')} />
- <StatCard label="수락된 금액" value={`₩${acceptedAmount.toLocaleString()}`} hint="실제 계약 성사" onClick={() => setStatusFilter('accepted')} />
- <StatCard label="계약금 받을 것" value={`₩${depositPending.toLocaleString()}`} hint="수락됐지만 미수령" highlight="amber" onClick={() => setStatusFilter('accepted')} />
- <StatCard label="계약금 받음" value={`₩${depositReceived.toLocaleString()}`} hint="입금 확인됨" highlight="green" onClick={() => setStatusFilter('accepted')} />
+ <StatCard
+   label="총 견적 금액"
+   value={`₩${totalAmount.toLocaleString()}`}
+   hint={`${filtered.length}건`}
+   onClick={() => { setStatusFilter('all'); setMonthFilter('all'); setSearch('') }}
+ />
+ <StatCard
+   label="수락된 금액"
+   value={`₩${acceptedAmount.toLocaleString()}`}
+   hint="실제 계약 성사"
+   onClick={() => { setStatusFilter('accepted'); setMonthFilter('all'); setSearch('') }}
+ />
+ <StatCard
+   label="계약금 받을 것"
+   value={`₩${depositPending.toLocaleString()}`}
+   hint="수락됐지만 미수령"
+   highlight="amber"
+   onClick={() => { setStatusFilter('accepted'); setMonthFilter('all'); setSearch('') }}
+ />
+ <StatCard
+   label="계약금 받음"
+   value={`₩${depositReceived.toLocaleString()}`}
+   hint="입금 확인됨"
+   highlight="green"
+   onClick={() => { setStatusFilter('accepted'); setMonthFilter('all'); setSearch('') }}
+ />
  </div>
 
  {vendors.length === 0 ? (
@@ -128,6 +236,12 @@ export default function QuotationsPage() {
    <span className="text-[12px] text-zinc-600 select-none">전체 선택</span>
  </label>
  <div className="w-40">
+ <Select value={monthFilter} onChange={e => setMonthFilter(e.target.value)}>
+ <option value="all">전체 기간</option>
+ {allMonths.map(m => <option key={m} value={m}>{m}</option>)}
+ </Select>
+ </div>
+ <div className="w-40">
  <Select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
  <option value="all">모든 상태</option>
  <option value="draft">작성중</option>
@@ -137,6 +251,9 @@ export default function QuotationsPage() {
  <option value="converted">계산서 발행</option>
  </Select>
  </div>
+ <div className="flex-1 min-w-[180px]">
+ <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="" />
+ </div>
  <span className="text-[12px] text-zinc-500 ml-auto">{filtered.length}건</span>
  </div>
 
@@ -145,62 +262,100 @@ export default function QuotationsPage() {
  ) : filtered.length === 0 ? (
  <Empty icon="📑" title="견적서가 없습니다" description="＋ 새 견적서 버튼으로 시작하세요." />
  ) : (
- <table className="w-full text-[13px]">
- <thead>
- <tr className="text-left text-[11px] font-semibold uppercase text-zinc-500">
- <th className="pl-4 pr-2 py-2.5 w-10">
-   <Checkbox
-     checked={filtered.length > 0 && filtered.every(q => bulk.has(q.id))}
-     indeterminate={filtered.some(q => bulk.has(q.id))}
-     onChange={() => bulk.toggleAll(filtered.map(q => q.id))}
-     ariaLabel="전체 선택"
-   />
- </th>
- <th className="px-4 py-2.5">발행일</th>
- <th className="px-4 py-2.5">거래처</th>
- <th className="px-4 py-2.5">상태</th>
- <th className="px-4 py-2.5 text-right">견적 금액</th>
- <th className="px-4 py-2.5 text-right">계약금</th>
- <th className="px-4 py-2.5 text-right">관리</th>
- </tr>
- </thead>
- <tbody>
- {filtered.map(q => (
- <tr key={q.id} className={`border-t border-zinc-100 hover:bg-zinc-50/50 ${bulk.has(q.id) ? 'bg-zinc-50' : ''}`}>
- <td className="pl-4 pr-2 py-2.5">
-   <Checkbox checked={bulk.has(q.id)} onChange={() => bulk.toggle(q.id)} ariaLabel={`${q.issue_date} 선택`} />
- </td>
- <td className="px-4 py-2.5 font-medium tabular-nums">
- <button onClick={() => { setEditing(q); setDrawerOpen(true) }} className="hover:underline">{q.issue_date}</button>
- </td>
- <td className="px-4 py-2.5"><Badge color="green">{vendorName(q.vendor_id)}</Badge></td>
- <td className="px-4 py-2.5">
- <Select value={q.status} onChange={e => changeStatus(q, e.target.value as QuotationStatus)} className="text-[11px] py-0.5 w-28">
- <option value="draft">작성중</option>
- <option value="sent">발송</option>
- <option value="accepted">수락</option>
- <option value="rejected">거절</option>
- <option value="converted">계산서 발행</option>
- </Select>
- </td>
- <td className="px-4 py-2.5 text-right font-semibold tabular-nums">₩{Number(q.total).toLocaleString()}</td>
- <td className="px-4 py-2.5 text-right tabular-nums">
- {Number(q.deposit_rate) > 0 ? (
  <div>
- <div className="font-medium">₩{Number(q.deposit_amount).toLocaleString()}</div>
- <div className="text-[10px] text-zinc-500">{q.deposit_rate}% {q.deposit_received ? '✓ 수령' : '미수령'}</div>
+ {(() => {
+   // 월별 그룹화
+   const grouped = filtered.reduce<Record<string, typeof filtered>>((acc, q) => {
+     const k = q.issue_date?.slice(0, 7) || '미분류'
+     if (!acc[k]) acc[k] = []
+     acc[k].push(q)
+     return acc
+   }, {})
+   const months = Object.keys(grouped).sort((a, b) => b.localeCompare(a))
+   return months.map(month => {
+     const monthList = grouped[month]
+     const monthTotal = monthList.reduce((s, q) => s + Number(q.total || 0), 0)
+     return (
+       <div key={month}>
+         <div className="px-4 py-2.5 bg-zinc-50 border-y border-zinc-100 flex items-center justify-between">
+           <div className="flex items-center gap-2">
+             <span className="text-[13px] font-bold text-zinc-900 tabular-nums">{month}</span>
+             <span className="text-[11px] text-zinc-500">· {monthList.length}건</span>
+           </div>
+           <span className="text-[12px] font-semibold tabular-nums text-zinc-700">
+             ₩{monthTotal.toLocaleString()}
+           </span>
+         </div>
+         <table className="w-full text-[13px]">
+           <thead>
+             <tr className="text-left text-[11px] font-semibold uppercase text-zinc-500">
+               <th className="pl-4 pr-2 py-2 w-10"></th>
+               <th className="px-4 py-2 w-24">발행일</th>
+               <th className="px-4 py-2">거래처</th>
+               <th className="px-4 py-2">상태</th>
+               <th className="px-4 py-2 text-right">견적 금액</th>
+               <th className="px-4 py-2 text-right">계약금</th>
+               <th className="px-4 py-2 text-right">관리</th>
+             </tr>
+           </thead>
+           <tbody>
+             {monthList.map(q => (
+               <tr key={q.id} className={`border-t border-zinc-100 hover:bg-zinc-50/50 ${bulk.has(q.id) ? 'bg-zinc-50' : ''}`}>
+                 <td className="pl-4 pr-2 py-2.5">
+                   <Checkbox checked={bulk.has(q.id)} onChange={() => bulk.toggle(q.id)} ariaLabel={`${q.issue_date} 선택`} />
+                 </td>
+                 <td className="px-4 py-2.5 font-medium tabular-nums">
+                   <button onClick={() => { setEditing(q); setDrawerOpen(true) }} className="hover:underline">
+                     {q.issue_date.slice(5)}
+                   </button>
+                 </td>
+                 <td className="px-4 py-2.5"><Badge color="green">{vendorName(q.vendor_id)}</Badge></td>
+                 <td className="px-4 py-2.5">
+                   <Select value={q.status} onChange={e => changeStatus(q, e.target.value as QuotationStatus)} className="text-[11px] py-0.5 w-28">
+                     <option value="draft">작성중</option>
+                     <option value="sent">발송</option>
+                     <option value="accepted">수락</option>
+                     <option value="rejected">거절</option>
+                     <option value="converted">계산서 발행</option>
+                   </Select>
+                 </td>
+                 <td className="px-4 py-2.5 text-right font-semibold tabular-nums">₩{Number(q.total).toLocaleString()}</td>
+                 <td className="px-4 py-2.5 text-right tabular-nums">
+                   {Number(q.deposit_rate) > 0 ? (
+                     <div>
+                       <div className="font-medium">₩{Number(q.deposit_amount).toLocaleString()}</div>
+                       {q.deposit_received ? (
+                         <div className="text-[10px] text-emerald-600">✓ 수령</div>
+                       ) : (() => {
+                         // 미수령 경과일 (수락된 견적만 카운트)
+                         if (q.status !== 'accepted') return <div className="text-[10px] text-zinc-500">{q.deposit_rate}% 미수령</div>
+                         const issued = new Date(q.issue_date).getTime()
+                         const days = Math.floor((Date.now() - issued) / (24 * 60 * 60 * 1000))
+                         const cls = days >= 14 ? 'text-rose-700 font-semibold' : days >= 7 ? 'text-amber-700' : 'text-zinc-500'
+                         return <div className={`text-[10px] ${cls}`}>{q.deposit_rate}% · 미수령 {days}일</div>
+                       })()}
+                     </div>
+                   ) : <span className="text-zinc-300">—</span>}
+                 </td>
+                 <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                   {issuedMap.has(q.id) ? (
+                     <Badge color="violet">📄 계산서 발행됨</Badge>
+                   ) : (
+                     <Button size="sm" variant="ghost" onClick={() => convertToInvoice(q)} title="이 견적서로 계산서 발행 (실수량은 입고에서 가져오거나 수정)" className="text-violet-600 hover:bg-violet-50">📄 계산서 발행</Button>
+                   )}
+                   <Button size="sm" variant="ghost" onClick={() => navigate(`/quotations/${q.id}/print`)} title="새 탭에서 인쇄">🖨️ 출력</Button>
+                   <Button size="sm" variant="ghost" onClick={() => { setEditing(q); setDrawerOpen(true) }}>수정</Button>
+                   <Button size="sm" variant="ghost" onClick={() => handleDelete(q)} className="text-rose-600 hover:bg-rose-50">삭제</Button>
+                 </td>
+               </tr>
+             ))}
+           </tbody>
+         </table>
+       </div>
+     )
+   })
+ })()}
  </div>
- ) : <span className="text-zinc-300">—</span>}
- </td>
- <td className="px-4 py-2.5 text-right whitespace-nowrap">
- <Button size="sm" variant="ghost" onClick={() => navigate(`/quotations/${q.id}/print`)} title="새 탭에서 인쇄">🖨️ 출력</Button>
- <Button size="sm" variant="ghost" onClick={() => { setEditing(q); setDrawerOpen(true) }}>수정</Button>
- <Button size="sm" variant="ghost" onClick={() => handleDelete(q)} className="text-rose-600 hover:bg-rose-50">삭제</Button>
- </td>
- </tr>
- ))}
- </tbody>
- </table>
  )}
  </div>
  )}
@@ -261,7 +416,7 @@ function QuotationDrawer({ open, onClose, editing, vendors, onSaved }: {
  loadExisting(editing)
  } else {
  setForm({
- issue_date: new Date().toISOString().slice(0, 10),
+ issue_date: todayKR(),
  validity_days: 30,
  vendor_id: vendors[0]?.id,
  supplier_business_number: '216-21-18212',
@@ -355,7 +510,7 @@ function QuotationDrawer({ open, onClose, editing, vendors, onSaved }: {
 
  const headerPayload = {
  vendor_id: form.vendor_id,
- issue_date: form.issue_date || new Date().toISOString().slice(0, 10),
+ issue_date: form.issue_date || todayKR(),
  validity_days: Number(form.validity_days || 30),
  supplier_business_number: form.supplier_business_number || '',
  supplier_name: form.supplier_name || '',

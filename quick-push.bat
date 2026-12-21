@@ -1,15 +1,15 @@
 @echo off
 cd /d "%~dp0"
-title Push Bulk Delete Feature
+title Push Sample Invoices
 
 echo.
 echo  ========================================
-echo   Commit + Push to GitHub
+echo   Commit + Push: sample invoices feature
 echo  ========================================
 echo.
 
 git add -A
-git commit -m "ui: remove example helper text under company name field"
+git commit -m "feat: sample invoice billing page + receipt print layout"
 if errorlevel 1 (
   echo.
   echo  Nothing new to commit, or commit failed.
@@ -27,9 +27,8 @@ if errorlevel 1 (
 
 echo.
 echo  ========================================
-echo   PUSHED - Netlify will auto-deploy
+echo   PUSHED - Cloudflare Pages auto-deploys
 echo   in about 1-2 minutes
-echo   https://promotion-admin.netlify.app
 echo  ========================================
 
 :end
