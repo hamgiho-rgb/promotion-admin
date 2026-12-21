@@ -186,9 +186,7 @@ export default function SampleInvoicePrint() {
                 <td className="border border-zinc-800 w-28 text-right py-1.5 pr-3 tabular-nums">{subtotal.toLocaleString()}</td>
               </tr>
               <tr>
-                <td className="border border-zinc-800 text-center py-1.5 font-medium">
-                  세액 {vatMode === 'none' ? '(면세)' : ''}
-                </td>
+                <td className="border border-zinc-800 text-center py-1.5 font-medium">세액</td>
                 <td className="border border-zinc-800 text-right py-1.5 pr-3 tabular-nums">{vat.toLocaleString()}</td>
               </tr>
               <tr>
